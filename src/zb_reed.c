@@ -48,7 +48,7 @@ static const struct gpio_dt_spec reed_input =
 static struct gpio_callback reed_input_cb_data;
 static bool reed_callback_registered;
 
-#ifdef CONFIG_DEBUG
+#ifdef CONFIG_GAS_COUNTER_LEDS
 #define LED1_NODE DT_ALIAS(led1)
 static const struct gpio_dt_spec led_reed_input = GPIO_DT_SPEC_GET(LED1_NODE, gpios);
 #endif
@@ -191,7 +191,7 @@ static bool reed_process_interrupt(void)
 	return result == 1;
 }
 
-#ifdef CONFIG_DEBUG
+#ifdef CONFIG_GAS_COUNTER_LEDS
 void reed_led_on()
 {
 	gpio_pin_set_dt(&led_reed_input, 1);
@@ -262,7 +262,7 @@ static void reed_thread_check_started(void) {
 // {
 // 	reed_thread_check_started();
 // 	if (reed_process_interrupt()) {
-// #ifdef CONFIG_DEBUG
+// #ifdef CONFIG_GAS_COUNTER_LEDS
 // 		reed_led_on();
 // #endif		
 // 		nvr_ensure_loaded();
@@ -272,7 +272,7 @@ static void reed_thread_check_started(void) {
 
 void reed_count_pulse(void)
 {
-#ifdef CONFIG_DEBUG
+#ifdef CONFIG_GAS_COUNTER_LEDS
     reed_led_on();
 #endif
 
@@ -446,7 +446,7 @@ static int reed_input_init(int *level)
 	return 0;
 }
 
-#ifdef CONFIG_DEBUG
+#ifdef CONFIG_GAS_COUNTER_LEDS
 static int reed_input_led_init(void)
 {
 	int err = gpio_pin_configure_dt(&led_reed_input, GPIO_OUTPUT_ACTIVE);
@@ -471,7 +471,7 @@ int reed_gpio_init(int *level)
 	err = reed_input_init(level);
 	if (err < 0)
 		return err;
-#ifdef CONFIG_DEBUG
+#ifdef CONFIG_GAS_COUNTER_LEDS
 	err = reed_input_led_init();
 	if (err < 0)
 		return err;

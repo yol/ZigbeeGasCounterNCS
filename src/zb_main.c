@@ -37,6 +37,7 @@ LOG_MODULE_REGISTER(main, LOG_LEVEL_INF);
 #include "zb_reed.h"
 #include "zb_deep_sleep.h"
 #include "zb_xiao.h"
+#include "zb_led.h"
 #include "zb_ota.h"
 
 static gm_wakeup_cause_t wakeup_cause;
@@ -64,7 +65,7 @@ static int configure_gpio(int *main_button_level, int *reed_level)
 	if (err < 0)
 		return err;
 #endif
-#if HAS_XIAO_RGB_LED && IS_ENABLED(CONFIG_DEBUG)
+#if HAS_XIAO_RGB_LED && IS_ENABLED(CONFIG_GAS_COUNTER_LEDS)
 	err = xiao_leds_init();
 	if (err < 0)
 		return err;
@@ -183,6 +184,17 @@ int poweroff(void) {
 			NRF_P0->IN,
 			NRF_P0->DETECTMODE);
 
+#ifdef CONFIG_GAS_COUNTER_LEDS
+		/* GPIO outputs keep their state in System OFF: never leave an LED lit. */
+		main_button_led_off();
+		reed_led_off();
+#if HAS_XIAO_RGB_LED
+		xiao_led_red_set(false);
+		xiao_led_green_set(false);
+		xiao_led_blue_set(false);
+#endif
+#endif
+
 		sys_poweroff();
 	}
 	return 0;
@@ -279,7 +291,7 @@ int main(void)
 	}
 	LOG_DBG("Zigbee Gas Counter started");
 
-#ifdef CONFIG_DEBUG
+#ifdef CONFIG_GAS_COUNTER_LEDS
 	reed_led_off();
 #endif
 
@@ -320,3 +332,4 @@ int main(void)
 #endif
 	return 0;
 }
+

@@ -1,0 +1,157 @@
+/*
+ * Copyright (c) 2025 Nordic Semiconductor ASA
+ *
+ * SPDX-License-Identifier: LicenseRef-Nordic-5-Clause
+ */
+/ {
+
+    /*
+     * nRF52840 Dongle (PCA10059). Only some GPIOs reach the castellated edge
+     * (P0.02, P0.09, P0.10, P0.13, P0.15, P0.17, P0.20, P0.22, P0.24, P0.29,
+     * P0.31, P1.00, P1.10, P1.13, P1.15). P0.03 and P0.28 (used on the DK)
+     * are not available.
+     */
+    aliases {
+        main-button = &main_button;
+        reed-input = &reed_input;
+        batt-divider-en = &batt_divider_en;
+        watchdog0 = &wdt0;
+    };
+
+    app_gpios {
+        compatible = "gpio-keys";
+
+        /* On-board SW1: P1.06 to GND, no external pull-up. */
+        main_button: main_button {
+            gpios = <&gpio1 6 (GPIO_PULL_UP | GPIO_ACTIVE_LOW)>;
+            label = "Main button";
+        };
+
+        /* Reed switch between P0.02 and VDD. */
+        reed_input: reed_input {
+            gpios = <&gpio0 2 (GPIO_PULL_DOWN | GPIO_ACTIVE_HIGH)>;
+            label = "Gas reed input";
+        };
+    };
+
+    gpio_outputs {
+        compatible = "gpio-leds";
+
+        batt_divider_en: batt_divider_en {
+            gpios = <&gpio0 29 GPIO_ACTIVE_HIGH>;
+            label = "Battery divider enable";
+        };
+    };
+
+    zephyr,user {
+        io-channels = <&adc 7>; /* P0.31 = AIN7 (edge pad) */
+    };
+
+    // chosen {
+    //     zephyr,settings-partition = &storage_partition;
+    // };
+
+    sram_retained: sram@2003ff00 {
+        compatible = "zephyr,memory-region", "mmio-sram";
+        reg = <0x2003ff00 0x100>;
+        zephyr,memory-region = "RetainedMem";
+        status = "okay";
+
+        retainedmem {
+            compatible = "zephyr,retained-ram";
+            status = "okay";
+            #address-cells = <1>;
+            #size-cells = <1>;
+
+            gm_retention: retention@0 {
+                compatible = "zephyr,retention";
+                reg = <0x0 0x100>;
+                status = "okay";
+                prefix = [47 4d]; /* "GM" */
+                checksum = <4>;
+            };
+        };
+    };
+};
+
+&sram0 {
+    reg = <0x20000000 0x3ff00>;
+};
+
+&radio {
+    status = "okay";
+    zephyr,deferred-init;
+};
+
+&wdt0 {
+    status = "okay";
+};
+
+&adc {
+    status = "okay";
+
+    #address-cells = <1>;
+    #size-cells = <0>;
+
+    channel@7 {
+        reg = <7>;
+        zephyr,gain = "ADC_GAIN_1_6";
+        zephyr,reference = "ADC_REF_INTERNAL";
+        zephyr,acquisition-time = <ADC_ACQ_TIME(ADC_ACQ_TIME_MICROSECONDS, 40)>;
+        zephyr,input-positive = <NRF_SAADC_AIN7>;
+        zephyr,resolution = <12>;
+        zephyr,oversampling = <4>;
+    };
+};
+
+/* Wake pins use SENSE (needed for System OFF wakeup) and latch detection. */
+&gpio0 {
+	latch-detect;
+	sense-edge-mask = <0x00000004>; /* BIT(2): reed P0.02 */
+};
+
+&gpio1 {
+	latch-detect;
+	sense-edge-mask = <0x00000040>; /* BIT(6): SW1 P1.06 */
+};
+
+/delete-node/ &slot0_partition;
+/delete-node/ &slot1_partition;
+/delete-node/ &storage_partition;
+
+&flash0 {
+    partitions {
+        slot0_partition: partition@10000 {
+            compatible = "zephyr,mapped-partition";
+            label = "image-0";
+            reg = <0x00010000 0x00062000>;
+        };
+
+        slot1_partition: partition@72000 {
+            compatible = "zephyr,mapped-partition";
+            label = "image-1";
+            reg = <0x00072000 0x00062000>;
+        };
+
+        /* NVS needs >= 2 sectors (4 KiB pages); 32 KiB = 8 sectors. */
+        storage_partition: partition@d4000 {
+            compatible = "zephyr,mapped-partition";
+            label = "storage";
+            reg = <0x000d4000 0x00008000>;
+        };
+
+        /* 0xdc000 - 0xdd000: 4 KiB unused (slots must stay equal and page aligned). */
+
+        zboss_nvram: partition@dd000 {
+            compatible = "zephyr,mapped-partition";
+            label = "zboss-nvram";
+            reg = <0x000dd000 0x2000>;
+        };
+
+        zboss_product_config: partition@df000 {
+            compatible = "zephyr,mapped-partition";
+            label = "zboss-product-config";
+            reg = <0x000df000 0x1000>;
+        };
+    };
+};

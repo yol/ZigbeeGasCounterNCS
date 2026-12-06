@@ -13,6 +13,7 @@
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/settings/settings.h>
+#include <zephyr/storage/flash_map.h>
 #include <zigbee/zigbee_app_utils.h>
 
 LOG_MODULE_REGISTER(nvr, LOG_LEVEL_INF);
@@ -63,7 +64,7 @@ static void nvr_work_handler(struct k_work *work)
 		} else {
 			LOG_DBG("Counter value stored %llu", to_save_count);
 		}
-#ifdef CONFIG_DEBUG
+#ifdef CONFIG_GAS_COUNTER_LEDS
 		reed_led_off();
 #endif
 	}
@@ -91,7 +92,7 @@ static void nvr_work_handler(struct k_work *work)
 		} else {
 			LOG_DBG("Counter offset value stored %llu", to_save_count);
 		}
-#ifdef CONFIG_DEBUG
+#ifdef CONFIG_GAS_COUNTER_LEDS
 		reed_led_off();
 #endif
 	}
@@ -315,8 +316,41 @@ static int load_offset_from_nvr(void)
 #endif
 
 /**
+ * @brief Diagnostic: logs the flash geometry the settings NVS backend will see.
+ *        Mirrors the lookup in Zephyr's settings_backend_init() (settings_nvs.c),
+ *        which derives the NVS sector size from flash_area_get_sectors().
+ */
+static void nvr_log_storage_geometry(void)
+{
+#if DT_HAS_CHOSEN(zephyr_settings_partition)
+	const int id = DT_FIXED_PARTITION_ID(DT_CHOSEN(zephyr_settings_partition));
+#else
+	const int id = FIXED_PARTITION_ID(storage_partition);
+#endif
+	const struct flash_area *fa;
+	struct flash_sector sector = {0};
+	uint32_t sector_cnt = 1;
+
+	int rc = flash_area_open(id, &fa);
+	if (rc != 0) {
+		LOG_ERR("NVR diag: flash_area_open(%d) failed: %d", id, rc);
+		return;
+	}
+
+	rc = flash_area_get_sectors(id, &sector_cnt, &sector);
+	LOG_INF("NVR diag: id=%d off=0x%lx size=0x%zx dev=%s ready=%d",
+		id, (long)fa->fa_off, fa->fa_size,
+		fa->fa_dev ? fa->fa_dev->name : "NULL",
+		fa->fa_dev ? device_is_ready(fa->fa_dev) : 0);
+	LOG_INF("NVR diag: get_sectors rc=%d cnt=%u fs_off=0x%lx fs_size=0x%zx",
+		rc, sector_cnt, (long)sector.fs_off, sector.fs_size);
+
+	flash_area_close(fa);
+}
+
+/**
  * @brief initializes tasks to save counter value to NVR and load counter value from NVR
- * 
+ *
  */
 static void nvr_init(void)
 {
@@ -335,6 +369,8 @@ static void nvr_init(void)
 
 	int result = 0;
 	
+	nvr_log_storage_geometry();
+
 	int	err = settings_subsys_init();
 	if (err != 0) {
 		result = err;

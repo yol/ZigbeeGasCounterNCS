@@ -39,7 +39,7 @@ static atomic_t started_from_deep_sleep = ATOMIC_INIT(false);
 #define MAIN_BUTTON_NODE DT_ALIAS(main_button)
 static const struct gpio_dt_spec main_button = GPIO_DT_SPEC_GET(MAIN_BUTTON_NODE, gpios);
 
-#ifdef CONFIG_DEBUG
+#ifdef CONFIG_GAS_COUNTER_LEDS
 #define LED0_NODE DT_ALIAS(led0)
 static const struct gpio_dt_spec led_main_button = GPIO_DT_SPEC_GET(LED0_NODE, gpios);
 #endif
@@ -150,7 +150,7 @@ static void main_button_isr_cb(const struct device *dev, struct gpio_callback *c
 
 	last_main_btn_time_ms = now;
 
-#ifdef CONFIG_DEBUG
+#ifdef CONFIG_GAS_COUNTER_LEDS
 	gpio_pin_set_dt(&led_main_button, level);
 #endif
 }
@@ -238,7 +238,7 @@ int main_button_gpio_wakeup(void)
 	return gpio_pin_interrupt_configure_dt(&main_button, GPIO_INT_LEVEL_ACTIVE);
 }
 
-#ifdef CONFIG_DEBUG
+#ifdef CONFIG_GAS_COUNTER_LEDS
 /**
  * @brief Hardware configuration of the led associated with the main button
  * 
@@ -246,12 +246,19 @@ int main_button_gpio_wakeup(void)
  */
 static int main_button_led_configure(void)
 {
-	int err = gpio_pin_configure_dt(&led_main_button, GPIO_OUTPUT_ACTIVE);
+	/* Start off: only the button handlers switch this LED, so starting it
+	 * active would leave it lit until the first button release. */
+	int err = gpio_pin_configure_dt(&led_main_button, GPIO_OUTPUT_INACTIVE);
 	if (err < 0) {
 		LOG_ERR("GPIO can't configure main button led (err: %d)", err);
 		return err;
 	}
 	return 0;
+}
+
+void main_button_led_off(void)
+{
+	gpio_pin_set_dt(&led_main_button, 0);
 }
 #endif
 
@@ -267,7 +274,7 @@ int main_button_gpio_init(int *level)
 	err = main_button_configure(level);
 	if (err < 0)
 		return err;
-#ifdef CONFIG_DEBUG
+#ifdef CONFIG_GAS_COUNTER_LEDS
 	err = main_button_led_configure();
 	if (err < 0)
 		return err;
@@ -512,10 +519,10 @@ static void btn_task(void *p1, void *p2, void *p3)
 		switch (state) {
 		case PRESS:
 			// LOG_DBG("Button press");
-#ifdef CONFIG_DEBUG
+#ifdef CONFIG_GAS_COUNTER_LEDS
 			gpio_pin_set_dt(&led_main_button, 1);
 #endif
-#if HAS_XIAO_RGB_LED && IS_ENABLED(CONFIG_DEBUG)
+#if HAS_XIAO_RGB_LED && IS_ENABLED(CONFIG_GAS_COUNTER_LEDS)
       xiao_led_red_set(true);
 #endif
 			main_loop_post(SHALL_ENABLE_ZIGBEE);
@@ -525,10 +532,10 @@ static void btn_task(void *p1, void *p2, void *p3)
 			break;
 		case RELEASE:
 			// LOG_DBG("Button release");
-#ifdef CONFIG_DEBUG
+#ifdef CONFIG_GAS_COUNTER_LEDS
 			gpio_pin_set_dt(&led_main_button, 0);
 #endif
-#if HAS_XIAO_RGB_LED && IS_ENABLED(CONFIG_DEBUG)
+#if HAS_XIAO_RGB_LED && IS_ENABLED(CONFIG_GAS_COUNTER_LEDS)
       xiao_led_red_set(false);
 #endif
 			break;

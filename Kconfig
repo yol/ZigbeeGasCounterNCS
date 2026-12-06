@@ -11,4 +11,18 @@ config GAS_DEVICE_INIT_PRIORITY
 	help
 	  Initialization priority for early gas counter wakeup capture.
 
+config GAS_COUNTER_LEDS
+	bool "Status LEDs"
+	depends on GPIO
+	default y if DEBUG
+	help
+	  Drive the board LEDs during operation, independent of CONFIG_DEBUG:
+	  - led0 is on while the main button is held down, and blinks at
+	    5 Hz while the device is in Zigbee Identify mode.
+	  - led1 turns on when a reed pulse is counted and off once the
+	    counter has been saved to flash.
+	  - On boards with the XIAO RGB LED, red follows the main button and
+	    blue is on from Zigbee start until the network join completes.
+	  The LEDs add current draw, so disable this for minimum battery use.
+
 endmenu

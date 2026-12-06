@@ -10,6 +10,7 @@
  * as you credit the original author(s) and share any derivatives under the same license.
  */
 
+#include <string.h>
 #include <zephyr/kernel.h>
 #include <zephyr/device.h>
 #include <zephyr/devicetree.h>
@@ -38,6 +39,16 @@ struct pending_report_ctx {
 	zb_uint16_t cluster_id;
 	zb_uint16_t attr_id;
 	zb_uint8_t attr_type;
+	/* Caller-defined snapshot of what this frame carries (for the current
+	 * summation: the raw counter value at send time). */
+	uint64_t sent_tag;
+	/* Encoded value carried by the in-flight frame (all reported types are
+	 * <= 8 bytes), used to tell a real update from a duplicate request. */
+	zb_uint8_t sent_value[8];
+	zb_uint8_t sent_len;
+	/* A report with a *different* value for the same attribute was requested
+	 * while this one was in flight: send again once this one completes. */
+	bool resend;
 };
 
 uint16_t num_time_servers_found = 0;
@@ -47,10 +58,43 @@ struct report_result_event {
 	zb_uint16_t cluster_id;
 	zb_uint16_t attr_id;
 	zb_uint8_t attr_type;
+	uint64_t sent_tag;
 	int status;
 };
 
 K_MSGQ_DEFINE(report_result_msgq, sizeof(struct report_result_event), 8, 4);
+
+/**
+ * @brief Maps an attribute to the report event that (re)sends it.
+ *
+ * @return the REPORT_* event bit, or 0 if the attribute is not reported here
+ */
+static uint8_t attr_report_event(zb_uint16_t cluster_id, zb_uint16_t attr_id)
+{
+	if (cluster_id == ZB_ZCL_CLUSTER_ID_METERING) {
+		switch (attr_id) {
+		case ZB_ZCL_ATTR_METERING_CURRENT_SUMMATION_DELIVERED_ID:
+		case GAS_METER_ATTR_SET_SUMMATION_ID:
+			return REPORT_CURRENT_SUMMATION_DELIVERED;
+#ifdef FEATURE_MEASURE_FLOW_RATE
+		case ZB_ZCL_ATTR_METERING_INSTANTANEOUS_DEMAND_ID:
+			return REPORT_INSTANTANEOUS_DEMAND;
+#endif
+		case ZB_ZCL_ATTR_METERING_STATUS_ID:
+			return REPORT_STATUS;
+		case ZB_ZCL_ATTR_METERING_EXTENDED_STATUS_ID:
+			return REPORT_EXTENDED_STATUS;
+		default:
+			return 0;
+		}
+	}
+#ifdef FEATURE_MEASURE_BATTERY_LEVEL
+	if (cluster_id == ZB_ZCL_CLUSTER_ID_POWER_CONFIG) {
+		return REPORT_BATTERY;
+	}
+#endif
+	return 0;
+}
 
 static void report_result_work_handler(struct k_work *work)
 {
@@ -63,14 +107,19 @@ static void report_result_work_handler(struct k_work *work)
 			ev.attr_id,
 			ev.status);
 
-		if (ev.status == 0) {
+		if (ev.status == RET_OK) {
 			if (ev.attr_id == ZB_ZCL_ATTR_METERING_CURRENT_SUMMATION_DELIVERED_ID) {
-				retained_set_last_summation_sent(get_current_summ());
+				/* Record the value this frame carried, not the counter's
+				 * value now: pulses may have arrived while it was in flight. */
+				retained_set_last_summation_sent(ev.sent_tag);
 			}
 			if (ev.attr_id == ZB_ZCL_ATTR_POWER_CONFIG_BATTERY_PERCENTAGE_REMAINING_ID) {
 				set_init_old_time(get_current_time());
 				nvr_schedule_save(NVR_ITEM_BAT_TIME);
 			}
+		} else {
+			LOG_WRN("Report not delivered: cluster=0x%04x attr=0x%04x status=%d",
+				ev.cluster_id, ev.attr_id, ev.status);
 		}
 	}
 }
@@ -204,32 +253,65 @@ static void report_send_cb(zb_bufid_t bufid)
 		zb_buf_free(bufid);
 		return;
 	}
+	/* ZBOSS passes the send confirmation in the buffer parameter. */
+	zb_zcl_command_send_status_t *send_status =
+		ZB_BUF_GET_PARAM(bufid, zb_zcl_command_send_status_t);
+
 	ev.ep = ctx.ep;
 	ev.cluster_id = ctx.cluster_id;
 	ev.attr_id = ctx.attr_id;
 	ev.attr_type = ctx.attr_type;
-	ev.status = 0; /* sustituir por status real si lo obtienes */
+	ev.sent_tag = ctx.sent_tag;
+	ev.status = send_status->status;
 	(void)k_msgq_put(&report_result_msgq, &ev, K_NO_WAIT);
 	k_work_submit(&report_result_work);
+
+	if (ctx.resend) {
+		uint8_t event = attr_report_event(ctx.cluster_id, ctx.attr_id);
+
+		if (event != 0) {
+			LOG_INF("Re-sending attr 0x%04x requested while previous report was in flight",
+				ctx.attr_id);
+			report_event_post(event);
+		}
+	}
 
 	zb_buf_free(bufid);
 	LOG_DBG("Report send cb bufid=%d", bufid);
 }
 
-static int pending_report_put(zb_bufid_t bufid, zb_uint8_t ep, zb_uint16_t cluster_id, zb_uint16_t attr_id, zb_uint8_t attr_type)
+static int pending_report_put(zb_bufid_t bufid, zb_uint8_t ep, zb_uint16_t cluster_id,
+			      zb_uint16_t attr_id, zb_uint8_t attr_type,
+			      const zb_uint8_t *value_ptr, uint64_t sent_tag)
 {
 	int ret = -ENOMEM;
+	zb_uint16_t len = zb_zcl_get_attribute_size(attr_type, (zb_uint8_t *)value_ptr);
+
+	if (len > sizeof(((struct pending_report_ctx *)0)->sent_value)) {
+		len = sizeof(((struct pending_report_ctx *)0)->sent_value);
+	}
+
 	k_mutex_lock(&pending_reports_lock, K_FOREVER);
+	/* Check every slot for an in-flight duplicate first: the free-slot scan
+	 * below must not hide a duplicate that sits in a later slot. */
 	for (size_t i = 0; i < ARRAY_SIZE(pending_reports); i++) {
-		if (pending_reports[i].used && 
-				pending_reports[i].ep == ep &&
-				pending_reports[i].cluster_id == cluster_id &&
-				pending_reports[i].attr_id == attr_id &&
-				pending_reports[i].attr_type == attr_type
-			) {
-				k_mutex_unlock(&pending_reports_lock);
-				return -EALREADY;
+		if (pending_reports[i].used &&
+		    pending_reports[i].ep == ep &&
+		    pending_reports[i].cluster_id == cluster_id &&
+		    pending_reports[i].attr_id == attr_id &&
+		    pending_reports[i].attr_type == attr_type) {
+			/* Only a changed value needs another frame. Re-flagging an
+			 * unchanged value would make attributes that are sent together
+			 * (e.g. 0x0000 and 0xF000) re-trigger each other forever. */
+			if (pending_reports[i].sent_len != len ||
+			    memcmp(pending_reports[i].sent_value, value_ptr, len) != 0) {
+				pending_reports[i].resend = true;
 			}
+			k_mutex_unlock(&pending_reports_lock);
+			return -EALREADY;
+		}
+	}
+	for (size_t i = 0; i < ARRAY_SIZE(pending_reports); i++) {
 		if (!pending_reports[i].used) {
 			pending_reports[i].used = true;
 			pending_reports[i].bufid = bufid;
@@ -237,6 +319,10 @@ static int pending_report_put(zb_bufid_t bufid, zb_uint8_t ep, zb_uint16_t clust
 			pending_reports[i].cluster_id = cluster_id;
 			pending_reports[i].attr_id = attr_id;
 			pending_reports[i].attr_type = attr_type;
+			pending_reports[i].sent_tag = sent_tag;
+			memcpy(pending_reports[i].sent_value, value_ptr, len);
+			pending_reports[i].sent_len = (zb_uint8_t)len;
+			pending_reports[i].resend = false;
 			ret = 0;
 			break;
 		}
@@ -246,6 +332,12 @@ static int pending_report_put(zb_bufid_t bufid, zb_uint8_t ep, zb_uint16_t clust
 }
 
 zb_ret_t radio_write_attr(zb_uint8_t ep, zb_uint16_t cluster_id, zb_uint16_t attr_id, zb_uint8_t attr_type, zb_uint8_t *value_ptr)
+{
+	return radio_write_attr_tagged(ep, cluster_id, attr_id, attr_type, value_ptr, 0);
+}
+
+zb_ret_t radio_write_attr_tagged(zb_uint8_t ep, zb_uint16_t cluster_id, zb_uint16_t attr_id,
+				 zb_uint8_t attr_type, zb_uint8_t *value_ptr, uint64_t sent_tag)
 {
 	zb_bufid_t bufid;
 	zb_uint8_t *ptr;
@@ -257,14 +349,14 @@ zb_ret_t radio_write_attr(zb_uint8_t ep, zb_uint16_t cluster_id, zb_uint16_t att
 		return -ENOBUFS;
 	}
 
-	int ret = pending_report_put(bufid, ep, cluster_id, attr_id, attr_type);
+	int ret = pending_report_put(bufid, ep, cluster_id, attr_id, attr_type, value_ptr, sent_tag);
 	if (ret == -ENOMEM) {
 		LOG_ERR("No pending-report slot for bufid=%u", bufid);
 		zb_buf_free(bufid);
 		return ret;
 	}
 	if (ret == -EALREADY) {
-		LOG_WRN("Same write already exists");
+		LOG_DBG("Report for attr 0x%04x in flight, will re-send when it completes", attr_id);
 		zb_buf_free(bufid);
 		return RET_OK;
 	}

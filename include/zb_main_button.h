@@ -26,6 +26,10 @@ void main_button_fire_release(void);
 int main_button_read_early_level(void);
 int main_button_read_stable_level(void);
 
+#ifdef CONFIG_GAS_COUNTER_LEDS
+void main_button_led_off(void);
+#endif
+
 #ifdef FEATURE_DEEP_SLEEP
 void set_started_from_deep_sleep(bool value);
 #endif

@@ -21,7 +21,7 @@
 #define HAS_XIAO_RGB_LED 0
 #endif
 
-#if HAS_XIAO_RGB_LED && IS_ENABLED(CONFIG_DEBUG)
+#if HAS_XIAO_RGB_LED && IS_ENABLED(CONFIG_GAS_COUNTER_LEDS)
 int xiao_leds_init(void);
 void xiao_led_red_set(bool on);
 void xiao_led_green_set(bool on);

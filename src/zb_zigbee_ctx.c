@@ -316,7 +316,7 @@ static zb_zcl_cluster_desc_t gas_meter_cluster_list[] = {
  *        I use VSCode while holding the mouse over the defines and calculate the proper value.
  *        
  */
-#define GAS_NUMBER_REPORTING_ATTRIBUTES 6
+#define GAS_NUMBER_REPORTING_ATTRIBUTES 3
 
 BUILD_ASSERT(
 	GAS_NUMBER_REPORTING_ATTRIBUTES ==
@@ -339,7 +339,7 @@ BUILD_ASSERT(
 #ifdef FEATURE_MEASURE_BATTERY_LEVEL
 #define GAS_METER_OUT_CLUSTER_COUNT 2
 #else
-#define GAS_METER_OUT_CLUSTER_COUNT 1
+#define GAS_METER_OUT_CLUSTER_COUNT 2
 #endif
 
 ZB_DECLARE_SIMPLE_DESC_EXPAND(GAS_METER_IN_CLUSTER_COUNT, GAS_METER_OUT_CLUSTER_COUNT);
@@ -378,10 +378,10 @@ static ZB_AF_DECLARE_ENDPOINT_DESC(
 	reporting_ctx, 
 	0, 
 	cvc_alarm_info_gas_meter);
-
-extern zb_af_endpoint_desc_t zigbee_fota_client_ep;
-ZBOSS_DECLARE_DEVICE_CTX_2_EP(gas_meter_ctx, 
-	zigbee_fota_client_ep,
+/*
+extern zb_af_endpoint_desc_t zigbee_fota_client_ep;*/
+ZBOSS_DECLARE_DEVICE_CTX_1_EP(gas_meter_ctx, 
+	//zigbee_fota_client_ep,
 	ep_gas_meter);
 
 /**
@@ -1050,15 +1050,17 @@ zb_zcl_status_t radio_write_current_summ_delivered(void)
 #else
 		total = counter_raw;
 #endif
-		ret = radio_write_attr(
+		/* Tag the frame with the raw counter it carries, so the confirmation
+		 * records exactly what the coordinator received. */
+		ret = radio_write_attr_tagged(
 			GAS_METER_ENDPOINT,
 			ZB_ZCL_CLUSTER_ID_METERING,
-			ZB_ZCL_ATTR_METERING_CURRENT_SUMMATION_DELIVERED_ID, 
-			ZB_ZCL_ATTR_TYPE_U48, 
-			(zb_uint8_t *)&total
+			ZB_ZCL_ATTR_METERING_CURRENT_SUMMATION_DELIVERED_ID,
+			ZB_ZCL_ATTR_TYPE_U48,
+			(zb_uint8_t *)&total,
+			zb_uint48_to_int64(&counter_raw)
 		);
 		if (ret != RET_OK) {
-			k_mutex_unlock(&counter_mutex);
 			LOG_ERR("Write attribute ZB_ZCL_ATTR_METERING_CURRENT_SUMMATION_DELIVERED_ID failed (err: %d)", ret);
 			status = ZB_ZCL_STATUS_FAIL;
 		}
@@ -1071,7 +1073,6 @@ zb_zcl_status_t radio_write_current_summ_delivered(void)
 			(zb_uint8_t *)&dev_ctx.metering_attr.curr_summ_delivered_offset
 		);
 		if (ret != RET_OK) {
-			k_mutex_unlock(&counter_mutex);
 			LOG_ERR("Write attribute GAS_METER_ATTR_SET_SUMMATION_ID failed (err: %d)", ret);
 			status = ZB_ZCL_STATUS_FAIL;
 		}

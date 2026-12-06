@@ -24,5 +24,12 @@ zb_zcl_status_t radio_send_values(uint32_t events);
 void radio_report_ctx_init(void);
 zb_zcl_status_t radio_request_values(uint32_t events);
 zb_ret_t radio_write_attr(zb_uint8_t ep, zb_uint16_t cluster_id, zb_uint16_t attr_id, zb_uint8_t attr_type, zb_uint8_t *value_ptr);
+/**
+ * @brief Like radio_write_attr(), plus a caller-defined tag describing what the
+ *        frame carries. The tag is handed back when the send is confirmed; for
+ *        the current summation it is the raw counter value that was sent.
+ */
+zb_ret_t radio_write_attr_tagged(zb_uint8_t ep, zb_uint16_t cluster_id, zb_uint16_t attr_id,
+				 zb_uint8_t attr_type, zb_uint8_t *value_ptr, uint64_t sent_tag);
 
 #endif

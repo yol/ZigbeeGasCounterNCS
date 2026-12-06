@@ -13,6 +13,7 @@
 #include <zephyr/kernel.h>
 #include <zephyr/device.h>
 #include <zephyr/devicetree.h>
+#include <zephyr/drivers/gpio.h>
 #include <zephyr/logging/log.h>
 
 LOG_MODULE_REGISTER(zigbee, LOG_LEVEL_INF);
@@ -33,7 +34,7 @@ LOG_MODULE_REGISTER(zigbee, LOG_LEVEL_INF);
 #include <zboss_api.h>
 #include <zigbee/zigbee_error_handler.h>
 #include <zigbee/zigbee_app_utils.h>
-#include <zigbee/zigbee_fota.h>
+//#include <zigbee/zigbee_fota.h>
 #include <zb_nrf_platform.h>
 #include <zephyr/logging/log_ctrl.h>
 #include <zephyr/sys/reboot.h>
@@ -69,16 +70,29 @@ bool is_leaving_network(void)
     return (bool)atomic_get(&_is_leaving_network);
 }
 
+#ifdef CONFIG_GAS_COUNTER_LEDS
+/* Identify blinks led0 (Dongle/DK: green, XIAO: red). The pin is configured
+ * as an output by main_button_gpio_init(), which runs at boot. */
+static const struct gpio_dt_spec identify_led = GPIO_DT_SPEC_GET(DT_ALIAS(led0), gpios);
+static bool identify_led_on;
+
+static void identify_led_set(bool on)
+{
+	identify_led_on = on;
+	gpio_pin_set_dt(&identify_led, on ? 1 : 0);
+}
+#endif
+
 /**
  * @brief Function to toggle the identify LED
- * 
+ *
  * @param  bufid  Unused parameter, required by ZBOSS scheduler API.
  */
 static void toggle_identify_led(zb_bufid_t bufid)
 {
-	// static int blink_status;
-
-	// dk_set_led(IDENTIFY_LED, (++blink_status) % 2);
+#ifdef CONFIG_GAS_COUNTER_LEDS
+	identify_led_set(!identify_led_on);
+#endif
 	ZB_SCHEDULE_APP_ALARM(toggle_identify_led, bufid, ZB_MILLISECONDS_TO_BEACON_INTERVAL(100));
 }
 
@@ -98,7 +112,9 @@ static void identify_cb(zb_bufid_t bufid)
 		zb_err_code = ZB_SCHEDULE_APP_ALARM_CANCEL(toggle_identify_led, ZB_ALARM_ANY_PARAM);
 		ZVUNUSED(zb_err_code);
 
-		// dk_set_led(IDENTIFY_LED, 0);
+#ifdef CONFIG_GAS_COUNTER_LEDS
+		identify_led_set(false);
+#endif
 	}
 }
 
@@ -114,10 +130,10 @@ static void zcl_device_cb(zb_bufid_t bufid)
     zb_uint8_t endpoint;
 	zb_zcl_device_callback_param_t  *device_cb_param = ZB_BUF_GET_PARAM(bufid, zb_zcl_device_callback_param_t);
 
-    zigbee_fota_zcl_cb(bufid);
+    /*zigbee_fota_zcl_cb(bufid);
     if (device_cb_param->device_cb_id == ZB_ZCL_OTA_UPGRADE_VALUE_CB_ID) {
         return;
-    }
+    }*/
 
 	LOG_INF("%s id %hd", __func__, device_cb_param->device_cb_id);
 
@@ -187,7 +203,9 @@ static void report_attr_cb(zb_zcl_addr_t *addr,
 void leave_callback(zb_uint8_t bufid) {
     atomic_set(&_is_leaving_network, false);
     zb_zdo_mgmt_leave_res_t *resp = (zb_zdo_mgmt_leave_res_t *)zb_buf_begin(bufid);
+#ifdef FEATURE_DEEP_SLEEP
     poweroff_mgr_block_clear(POF_BLOCK_LEAVE);
+#endif
     LOG_INF("Leave request status %d", resp->status);
     zb_buf_free(bufid);
 }
@@ -202,11 +220,15 @@ void leave_action(void)
 {
     if (ZB_JOINED()) {
         LOG_INF("Leaving network");
+#ifdef FEATURE_DEEP_SLEEP
         poweroff_mgr_block_set(POF_BLOCK_LEAVE);
+#endif
         atomic_set(&_is_leaving_network, true);
         zb_bufid_t bufid = zb_buf_get_out();
         if (!bufid) {
+#ifdef FEATURE_DEEP_SLEEP
             poweroff_mgr_block_clear(POF_BLOCK_LEAVE);
+#endif
             atomic_set(&_is_leaving_network, false);
             LOG_ERR("No ZBOSS buffer for report");
             return;
@@ -220,7 +242,9 @@ void leave_action(void)
         int seq = zdo_mgmt_leave_req(bufid, leave_callback);
         if (seq == 0xFF) {
             atomic_set(&_is_leaving_network, false);
+#ifdef FEATURE_DEEP_SLEEP
             poweroff_mgr_block_clear(POF_BLOCK_LEAVE);
+#endif
             LOG_ERR("Leave request returned error 0xFF");
         }
     }
@@ -232,7 +256,7 @@ void bdb_start_top_level_commissioning_cb(uint8_t mode_mask)
     LOG_INF("On start top level commissioning callback...");
     bdb_start_top_level_commissioning(mode_mask);
 }
-
+/*
 static void fota_evt_handler(const struct zigbee_fota_evt *evt)
 {
 	switch (evt->id) {
@@ -276,6 +300,35 @@ static int app_zigbee_fota_init(void)
 		return err;
 	}
 	return 0;
+}
+*/
+/* Names for ZB_NWK_COMMAND_STATUS_* (zboss_api_nwk.h), indexed by value. */
+static const char *nlme_status_str(zb_uint8_t status)
+{
+    static const char *const names[] = {
+        "no route available",          /* 0x00 */
+        "tree link failure",           /* 0x01 */
+        "non-tree link failure",       /* 0x02 */
+        "low battery level",           /* 0x03 */
+        "no routing capacity",         /* 0x04 */
+        "no indirect capacity",        /* 0x05 */
+        "indirect transaction expiry", /* 0x06 */
+        "target device unavailable",   /* 0x07 */
+        "target address unallocated",  /* 0x08 */
+        "parent link failure",         /* 0x09 */
+        "validate route",              /* 0x0a */
+        "source route failure",        /* 0x0b */
+        "many-to-one route failure",   /* 0x0c */
+        "address conflict",            /* 0x0d */
+        "verify address",              /* 0x0e */
+        "PAN ID update",               /* 0x0f */
+        "network address update",      /* 0x10 */
+        "bad frame counter",           /* 0x11 */
+        "bad key sequence number",     /* 0x12 */
+        "unknown command",             /* 0x13 */
+    };
+
+    return status < ARRAY_SIZE(names) ? names[status] : "unknown";
 }
 
 void zboss_signal_handler(zb_bufid_t bufid)
@@ -353,7 +406,7 @@ void zboss_signal_handler(zb_bufid_t bufid)
             break;
         case ZB_SIGNAL_JOIN_DONE:
             LOG_INF("Zigbee join done");
-#if HAS_XIAO_RGB_LED && IS_ENABLED(CONFIG_DEBUG)
+#if HAS_XIAO_RGB_LED && IS_ENABLED(CONFIG_GAS_COUNTER_LEDS)
             xiao_led_blue_set(false);
 #endif
             report_event_post(REPORT_REQUEST_TIMING);
@@ -374,6 +427,19 @@ void zboss_signal_handler(zb_bufid_t bufid)
                 unavail_params->long_addr[3], unavail_params->long_addr[2], unavail_params->long_addr[1], unavail_params->long_addr[0]);
             skip_default = true;
             break;
+        case ZB_NLME_STATUS_INDICATION: {
+            /* Network-layer status (Zigbee spec 3.4.3 Network Status command),
+             * e.g. a route/link failure reported for some device. Informational:
+             * the stack has already handled it. */
+            zb_zdo_signal_nlme_status_indication_params_t *nlme =
+                ZB_ZDO_SIGNAL_GET_PARAMS(sig_h, zb_zdo_signal_nlme_status_indication_params_t);
+            LOG_INF("NLME status 0x%02x (%s) for nwk addr 0x%04x",
+                nlme->nlme_status.status,
+                nlme_status_str(nlme->nlme_status.status),
+                nlme->nlme_status.network_addr);
+            skip_default = true;
+            break;
+        }
         default:
             LOG_INF("ZDO signal: %d, status: %d", sig, status);
             break;
@@ -383,7 +449,7 @@ void zboss_signal_handler(zb_bufid_t bufid)
 	    ZB_ERROR_CHECK(zigbee_default_signal_handler(bufid));
     }
 
-    zigbee_fota_signal_handler(bufid);
+//    zigbee_fota_signal_handler(bufid);
 
 	/* All callbacks should either reuse or free passed buffers.
 	 * If bufid == 0, the buffer is invalid (not passed).
@@ -494,11 +560,11 @@ static zb_uint8_t zcl_endpoint_cb(zb_bufid_t bufid)
         ) {
             LOG_DBG("Metering report accepted");
         }
-    } else if (
+    /*} else if (
         cmd_info.cluster_id == ZB_ZCL_CLUSTER_ID_OTA_UPGRADE &&
         device_cb_param->device_cb_id == ZB_ZCL_OTA_UPGRADE_VALUE_CB_ID
     ) {
-        zigbee_fota_zcl_cb(bufid);
+        zigbee_fota_zcl_cb(bufid);*/
     } else {
         LOG_HEXDUMP_INF(payload, len, "zcl_endpoint_cb: ");
         LOG_INF("EP handler: ep=%u cluster=0x%04x cmd=0x%02x profile=0x%04x dir=%u",
@@ -534,7 +600,7 @@ uint32_t get_current_time(void)
  *        one we have in our end point so we need to point it to ours.
  * 
  */
-static void fix_ota_basic_ep(void)
+/*static void fix_ota_basic_ep(void)
 {
     zb_af_endpoint_desc_t *ota_ep = zb_af_get_endpoint_desc(CONFIG_ZIGBEE_FOTA_ENDPOINT);
     if (ota_ep == NULL) {
@@ -559,7 +625,7 @@ static void fix_ota_basic_ep(void)
     ota_basic_cluster->attr_count = gas_basic_cluster->attr_count;
     ota_basic_cluster->attr_desc_list = gas_basic_cluster->attr_desc_list;
     ota_basic_cluster->manuf_code = gas_basic_cluster->manuf_code;
-}
+}*/
 
 static void zb_task(void *p1, void *p2, void *p3)
 {
@@ -568,16 +634,16 @@ static void zb_task(void *p1, void *p2, void *p3)
 	ARG_UNUSED(p3);
 
     LOG_INF("Configuring zigbee device");
-#if HAS_XIAO_RGB_LED && IS_ENABLED(CONFIG_DEBUG)
+#if HAS_XIAO_RGB_LED && IS_ENABLED(CONFIG_GAS_COUNTER_LEDS)
     xiao_led_blue_set(true);
 #endif
 
-    app_zigbee_fota_init();
+    //app_zigbee_fota_init();
 
 	/* Register device context (endpoints). */
 	ZB_AF_REGISTER_DEVICE_CTX(&gas_meter_ctx);
 
-    fix_ota_basic_ep();
+    //fix_ota_basic_ep();
 
 #ifdef FEATURE_LIGHT_SLEEP
     // zb_sleep_enable(true);
@@ -680,3 +746,4 @@ void zigbee_start(void)
     poweroff_mgr_user_window_open(10000);
 #endif
 }
+

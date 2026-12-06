@@ -25,7 +25,7 @@ int reed_fsm_recover_boot(int wake_level);
 void reed_count_pulse(void);
 int reed_input_start(void);
 
-#ifdef CONFIG_DEBUG
+#ifdef CONFIG_GAS_COUNTER_LEDS
 void reed_led_on();
 void reed_led_off();
 #endif
